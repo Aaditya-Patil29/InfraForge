@@ -1,184 +1,187 @@
+import type { TopologyModel } from "../../../engine/types/topology.types";
 import { create } from "zustand";
-
-import {
-    SimulationController,
-} from "../../../engine";
-
+import type { ControllerSnapshot } from "../../../engine";
 import type {
-    ControllerSnapshot,
-} from "../../../engine";
-
-import { buildTopology } from "../utils/buildTopology";
-
+  SimulationCommand,
+  SimulationMessage,
+} from "../../../workers/worker.types";
+import { toModel } from "../utils/buildTopology";
+import { validateTopology } from "../../../engine/utils/validateTopology";
 import { useSystemLabStore } from "./systemLab.store";
-
+export interface ComponentHistoryPoint {
+  timestamp: number;
+  utilization: number;
+  receivedRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  activeRequests: number;
+}
 interface SimulationStore {
-    snapshot: ControllerSnapshot | null;
-
-    speed: number;
-
-    duration: number;
-
-    error: string | null;
-
-    start: () => void;
-
-    pause: () => void;
-
-    resume: () => void;
-
-    stop: () => void;
-
-    reset: () => void;
-
-    setSpeed: (speed: number) => void;
-
-    setDuration: (duration: number) => void;
+  runModel: TopologyModel | null;
+  runSeed: number | null;
+  snapshot: ControllerSnapshot | null;
+  runId: number;
+  speed: number;
+  duration: number;
+  runDuration: number | null;
+  seed: number;
+  starting: boolean;
+  error: string | null;
+  componentHistory: Record<string, ComponentHistoryPoint[]>;
+  start: () => void;
+  pause: () => void;
+  resume: () => void;
+  stop: () => void;
+  reset: () => void;
+  setSpeed: (speed: number) => void;
+  setDuration: (duration: number) => void;
+  setSeed: (seed: number) => void;
+  injectFailure: (id: string, failed: boolean) => void;
 }
-
-let controller: SimulationController | null = null;
-
-let unsubscribe: (() => void) | null = null;
-
-function disposeController(): void {
-    unsubscribe?.();
-
-    unsubscribe = null;
-
-    controller?.dispose();
-
-    controller = null;
+let worker: Worker | null = null;
+function dispose() {
+  worker?.terminate();
+  worker = null;
 }
-
-export const useSimulationStore =
-    create<SimulationStore>((set, get) => ({
+function send(message: SimulationCommand) {
+  worker?.postMessage(message);
+}
+export const useSimulationStore = create<SimulationStore>((set, get) => ({
+  runModel: null,
+  runSeed: null,
+  snapshot: null,
+  runId: 0,
+  speed: 1,
+  duration: 30000,
+  runDuration: null,
+  seed: 42,
+  starting: false,
+  error: null,
+  componentHistory: {},
+  start: () => {
+    if (
+      get().starting ||
+      ["running", "paused"].includes(get().snapshot?.state.status ?? "idle")
+    )
+      return;
+    const { nodes, edges, selectNode } = useSystemLabStore.getState();
+    const model = toModel(nodes, edges);
+    const issue = validateTopology(model);
+    if (issue) {
+      if (issue.nodeId) selectNode(issue.nodeId);
+      set({ error: issue.message });
+      return;
+    }
+    dispose();
+    try {
+      const session = new Worker(
+        new URL("../../../workers/simulation.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      worker = session;
+      set((state) => ({
+        runId: state.runId + 1,
         snapshot: null,
-
-        speed: 1,
-
-        duration: 30_000,
-
+        componentHistory: {},
+        runModel: structuredClone(model),
+        runSeed: state.seed,
+        runDuration: state.duration,
+        starting: true,
         error: null,
-
-        start: () => {
-            const status =
-                get().snapshot?.state.status;
-
+      }));
+      session.onmessage = (event: MessageEvent<SimulationMessage>) => {
+        if (worker !== session) return;
+        const message = event.data;
+        if (message.type === "error") {
+          set({ error: message.message, starting: false });
+          dispose();
+          return;
+        }
+        const snapshot = message.snapshot;
+        set((state) => {
+          const history = { ...state.componentHistory };
+          for (const resource of snapshot.metrics.resources) {
+            const old = history[resource.componentId] ?? [];
+            const last = old.at(-1);
+            const timestamp = snapshot.state.currentTime;
             if (
-                status === "running" ||
-                status === "paused"
-            ) {
-                return;
-            }
-
-            disposeController();
-
-            set({
-                snapshot: null,
-                error: null,
-            });
-
-            try {
-                const { nodes, edges } =
-                    useSystemLabStore.getState();
-
-                const topology = buildTopology(
-                    nodes,
-                    edges
-                );
-
-                controller =
-                    new SimulationController(
-                        topology,
-                        {
-                            duration: get().duration,
-
-                            tickInterval: 100,
-
-                            speed: get().speed,
-                        }
-                    );
-
-                unsubscribe =
-                    controller.subscribe(
-                        (snapshot) => {
-                            set({
-                                snapshot,
-
-                                error:
-                                    snapshot.state.error,
-                            });
-                        }
-                    );
-
-                controller.start();
-            } catch (error) {
-                disposeController();
-
-                set({
-                    snapshot: null,
-
-                    error:
-                        error instanceof Error
-                            ? error.message
-                            : String(error),
-                });
-            }
-        },
-
-        pause: () => {
-            controller?.pause();
-        },
-
-        resume: () => {
-            controller?.resume();
-        },
-
-        stop: () => {
-            controller?.stop();
-        },
-
-        reset: () => {
-            disposeController();
-
-            set({
-                snapshot: null,
-
-                error: null,
-            });
-        },
-
-        setSpeed: (speed) => {
-            if (
-                !Number.isFinite(speed) ||
-                speed <= 0
-            ) {
-                return;
-            }
-
-            controller?.setSpeed(speed);
-
-            set({ speed });
-        },
-
-        setDuration: (duration) => {
-            const status =
-                get().snapshot?.state.status;
-
-            if (
-                status === "running" ||
-                status === "paused"
-            ) {
-                return;
-            }
-
-            if (
-                !Number.isFinite(duration) ||
-                duration <= 0
-            ) {
-                return;
-            }
-
-            set({ duration });
-        },
+              last &&
+              timestamp - last.timestamp < 500 &&
+              snapshot.state.status === "running"
+            )
+              continue;
+            const point = { timestamp, ...resource.metrics };
+            history[resource.componentId] = [
+              ...(last?.timestamp === timestamp ? old.slice(0, -1) : old),
+              point,
+            ].slice(-600);
+          }
+          return {
+            snapshot,
+            starting: false,
+            error: snapshot.state.error,
+            componentHistory: history,
+          };
+        });
+      };
+      session.onerror = () => {
+        if (worker === session) {
+          set({
+            error: "Simulation worker failed. Reset and try again.",
+            starting: false,
+          });
+          dispose();
+        }
+      };
+      send({
+        type: "start",
+        model,
+        duration: get().duration,
+        speed: get().speed,
+        seed: get().seed,
+      });
+    } catch (error) {
+      dispose();
+      set({ starting: false, error: String(error) });
+    }
+  },
+  pause: () => send({ type: "pause" }),
+  resume: () => send({ type: "resume" }),
+  stop: () => send({ type: "stop" }),
+  reset: () => {
+    dispose();
+    set((state) => ({
+      snapshot: null,
+      runModel: null,
+      runSeed: null,
+      runId: state.runId + 1,
+      componentHistory: {},
+      error: null,
+      runDuration: null,
+      starting: false,
     }));
+  },
+  setSpeed: (speed) => {
+    if (![1, 2, 5, 10].includes(speed)) return;
+    send({ type: "speed", speed });
+    set({ speed });
+  },
+  setDuration: (duration) => {
+    if (
+      get().starting ||
+      ["running", "paused"].includes(get().snapshot?.state.status ?? "")
+    )
+      return;
+    if (Number.isFinite(duration) && duration >= 1000 && duration <= 120000)
+      set({ duration });
+  },
+  setSeed: (seed) => {
+    if (
+      !get().starting &&
+      !["running", "paused"].includes(get().snapshot?.state.status ?? "") &&
+      Number.isInteger(seed)
+    )
+      set({ seed });
+  },
+  injectFailure: (id, failed) => send({ type: "failure", id, failed }),
+}));

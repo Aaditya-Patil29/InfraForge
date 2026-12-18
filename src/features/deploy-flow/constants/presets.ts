@@ -1,0 +1,53 @@
+import type { PipelineDocument } from "../../../storage/storage.types";
+export const initialPipeline: PipelineDocument = {
+  strategy: "canary",
+  seed: 42,
+  autoRollback: true,
+  stages: [
+    {
+      id: "source",
+      name: "Checkout",
+      kind: "source",
+      duration: 500,
+      failureRate: 0,
+      dependencies: [],
+      position: { x: 0, y: 80 },
+    },
+    {
+      id: "build",
+      name: "Build",
+      kind: "build",
+      duration: 1500,
+      failureRate: 0,
+      dependencies: ["source"],
+      position: { x: 230, y: 80 },
+    },
+    {
+      id: "test",
+      name: "Tests",
+      kind: "test",
+      duration: 1500,
+      failureRate: 0,
+      dependencies: ["build"],
+      position: { x: 460, y: 0 },
+    },
+    {
+      id: "scan",
+      name: "Security scan",
+      kind: "security",
+      duration: 1000,
+      failureRate: 0,
+      dependencies: ["build"],
+      position: { x: 460, y: 180 },
+    },
+    {
+      id: "deploy",
+      name: "Deploy",
+      kind: "deploy",
+      duration: 4000,
+      failureRate: 0,
+      dependencies: ["test", "scan"],
+      position: { x: 710, y: 80 },
+    },
+  ],
+};

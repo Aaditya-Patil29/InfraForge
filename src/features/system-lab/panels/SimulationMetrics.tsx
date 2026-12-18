@@ -9,16 +9,12 @@ import {
     Clock,
 } from "lucide-react";
 
-import {
-    useSimulationStore,
-} from "../stores/simulation.store";
+import { useSimulationStore } from "../stores/simulation.store";
 
 export default function SimulationMetrics() {
-    const snapshot = useSimulationStore(
-        (state) => state.snapshot
+    const metrics = useSimulationStore(
+        (state) => state.snapshot?.metrics
     );
-
-    const metrics = snapshot?.metrics;
 
     const hasResponses =
         (metrics?.availability.totalResponses ?? 0) > 0;
@@ -31,48 +27,52 @@ export default function SimulationMetrics() {
             label: "Total Requests",
 
             value:
-                metrics?.throughput.totalRequests
-                    .toLocaleString() ?? "0",
+                metrics?.throughput.totalRequests.toLocaleString() ??
+                "0",
 
             icon: ArrowUpRight,
 
             color: "text-blue-500",
+            background: "bg-blue-500/10",
         },
 
         {
             label: "Successful",
 
             value:
-                metrics?.throughput.successfulRequests
-                    .toLocaleString() ?? "0",
+                metrics?.throughput.successfulRequests.toLocaleString() ??
+                "0",
 
             icon: CheckCircle2,
 
             color: "text-green-500",
+            background: "bg-green-500/10",
         },
 
         {
             label: "Failed",
 
             value:
-                metrics?.throughput.failedRequests
-                    .toLocaleString() ?? "0",
+                metrics?.throughput.failedRequests.toLocaleString() ??
+                "0",
 
             icon: AlertTriangle,
 
             color: "text-red-500",
+            background: "bg-red-500/10",
         },
 
         {
             label: "Pending",
 
             value:
-                metrics?.throughput.pendingRequests
-                    .toLocaleString() ?? "0",
+                metrics?.throughput.pendingRequests.toLocaleString() ??
+                "0",
 
             icon: Clock,
 
             color: "text-yellow-500",
+            background: "bg-yellow-500/10",
         },
 
         {
@@ -84,6 +84,7 @@ export default function SimulationMetrics() {
             icon: Zap,
 
             color: "text-purple-500",
+            background: "bg-purple-500/10",
         },
 
         {
@@ -91,11 +92,12 @@ export default function SimulationMetrics() {
 
             value: hasSuccess
                 ? `${metrics?.latency.average.toFixed(1)} ms`
-                : "—",
+                : "\u2014",
 
             icon: Timer,
 
             color: "text-cyan-500",
+            background: "bg-cyan-500/10",
         },
 
         {
@@ -103,11 +105,12 @@ export default function SimulationMetrics() {
 
             value: hasResponses
                 ? `${metrics?.availability.availability.toFixed(1)}%`
-                : "—",
+                : "\u2014",
 
             icon: ShieldCheck,
 
             color: "text-green-500",
+            background: "bg-green-500/10",
         },
 
         {
@@ -115,42 +118,72 @@ export default function SimulationMetrics() {
 
             value: hasResponses
                 ? `${metrics?.errors.errorRate.toFixed(1)}%`
-                : "—",
+                : "\u2014",
 
             icon: Activity,
 
             color: "text-red-500",
+            background: "bg-red-500/10",
         },
     ];
 
     return (
-        <div className="grid shrink-0 grid-cols-2 gap-px border-b border-border bg-border sm:grid-cols-4 xl:grid-cols-8">
+        <section
+            aria-label="Live simulation metrics"
+            tabIndex={0}
+            className="min-w-0 shrink-0 overflow-x-auto border-b border-border bg-card focus-visible:outline-2 focus-visible:outline-primary"
+        >
 
-            {cards.map((card) => {
-                const Icon = card.icon;
+            {/* Single-row responsive metrics */}
 
-                return (
-                    <div
-                        key={card.label}
-                        className="min-w-0 bg-card px-3 py-3"
-                    >
-                        <div className="flex items-center gap-1.5">
+            <div className="grid min-w-[960px] grid-cols-8 divide-x divide-border">
 
-                            <Icon
-                                className={`size-3.5 shrink-0 ${card.color}`}
-                            />
+                {cards.map((card) => {
+                    const Icon = card.icon;
 
-                            <span className="truncate text-xs text-muted-foreground">
-                                {card.label}
-                            </span>
+                    return (
+                        <div
+                            key={card.label}
+                            className="min-w-0 px-3 py-2 transition-colors hover:bg-muted/30"
+                        >
+
+                            {/* Metric label */}
+
+                            <div className="flex min-w-0 items-center gap-1.5">
+
+                                <div
+                                    className={`flex size-5 shrink-0 items-center justify-center rounded ${card.background}`}
+                                >
+                                    <Icon
+                                        aria-hidden="true"
+                                        className={`size-3 ${card.color}`}
+                                    />
+                                </div>
+
+                                <span
+                                    title={card.label}
+                                    className="truncate text-[11px] font-medium text-muted-foreground"
+                                >
+                                    {card.label}
+                                </span>
+
+                            </div>
+
+                            {/* Metric value */}
+
+                            <p
+                                title={card.value}
+                                className="mt-1 truncate font-mono text-base font-semibold tracking-tight tabular-nums xl:text-lg"
+                            >
+                                {card.value}
+                            </p>
+
                         </div>
+                    );
+                })}
 
-                        <p className="mt-2 truncate font-mono text-lg font-semibold tabular-nums">
-                            {card.value}
-                        </p>
-                    </div>
-                );
-            })}
-        </div>
+            </div>
+
+        </section>
     );
 }

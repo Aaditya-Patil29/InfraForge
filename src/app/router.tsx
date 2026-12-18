@@ -3,10 +3,6 @@ import { createBrowserRouter } from "react-router-dom";
 import AppLayout from "../components/layout/AppLayout";
 
 import HomePage from "../pages/HomePage";
-import SystemLabPage from "../pages/SystemLabPage";
-import DeployFlowPage from "../pages/DeployFlowPage";
-import ChallengeLabPage from "../pages/ChallengeLabPage";
-import DocumentationPage from "../pages/DocumentationPage";
 import NotFoundPage from "../pages/NotFoundPage";
 
 export const router = createBrowserRouter([
@@ -21,19 +17,27 @@ export const router = createBrowserRouter([
       },
       {
         path: "system-lab",
-        element: <SystemLabPage />,
+        lazy: async () => ({
+          Component: (await import("../pages/SystemLabPage")).default,
+        }),
       },
       {
         path: "deploy-flow",
-        element: <DeployFlowPage />,
+        lazy: async () => ({
+          Component: (await import("../pages/DeployFlowPage")).default,
+        }),
       },
       {
         path: "challenge-lab",
-        element: <ChallengeLabPage />,
+        lazy: async () => ({
+          Component: (await import("../pages/ChallengeLabPage")).default,
+        }),
       },
       {
         path: "docs",
-        element: <DocumentationPage />,
+        lazy: async () => ({
+          Component: (await import("../pages/DocumentationPage")).default,
+        }),
       },
       {
         path: "*",

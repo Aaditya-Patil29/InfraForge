@@ -1,8 +1,8 @@
-@import 'tailwindcss';
-@import 'tw-animate-css';
-@import 'shadcn/tailwind.css';
-@import '@fontsource-variable/geist';
-@import './theme.css';
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "./theme.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -12,7 +12,7 @@
 
 @theme inline {
   --font-heading: var(--font-sans);
-  --font-sans: 'Geist Variable', sans-serif;
+  --font-sans: "Geist Variable", sans-serif;
 
   /* Core colors */
   --color-background: var(--background);
@@ -131,7 +131,7 @@
     @apply bg-background text-foreground;
 
     margin: 0;
-    font-family: 'Geist Variable', sans-serif;
+    font-family: "Geist Variable", sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -158,8 +158,18 @@
 .canvas-grid {
   background-color: var(--canvas);
 
-  background-image: radial-gradient(var(--canvas-dot) 1px,
-      transparent 1px);
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
 
   background-size: 20px 20px;
+}
+@layer components {
+  .tool {
+    @apply inline-flex items-center justify-center rounded-md border border-border bg-card px-3 py-1.5 text-xs font-medium transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-primary;
+  }
+  .field {
+    @apply min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground focus-visible:outline-2 focus-visible:outline-primary;
+  }
+  .page {
+    @apply mx-auto w-full max-w-7xl px-4 py-8 sm:px-6;
+  }
 }

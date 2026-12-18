@@ -1,198 +1,194 @@
-import {
-    Play,
-    Pause,
-    Square,
-    RotateCcw,
-    Timer,
-    Gauge,
-} from "lucide-react";
+import { Play, Pause, Square, RotateCcw, Timer, Gauge } from "lucide-react";
 
-import {
-    useSimulationStore,
-} from "../stores/simulation.store";
+import { useSimulationStore } from "../stores/simulation.store";
 
 const buttonClass =
-    "flex items-center justify-center gap-2 " +
-    "rounded-md border border-border px-3 py-2 " +
-    "text-xs font-medium transition-colors " +
-    "hover:bg-muted disabled:cursor-not-allowed " +
-    "disabled:opacity-40";
+  "inline-flex h-8 shrink-0 items-center justify-center " +
+  "gap-1.5 rounded-md border border-border px-2.5 " +
+  "text-xs font-medium transition-colors " +
+  "hover:bg-muted disabled:cursor-not-allowed " +
+  "disabled:opacity-40 focus-visible:outline-2 " +
+  "focus-visible:outline-primary";
+
+const selectClass =
+  "h-8 cursor-pointer rounded-md border border-border " +
+  "bg-background px-2 text-xs font-medium " +
+  "focus-visible:outline-2 focus-visible:outline-primary " +
+  "disabled:cursor-not-allowed disabled:opacity-40";
 
 export default function WorkspaceToolbar() {
-    const snapshot = useSimulationStore(
-        (state) => state.snapshot
-    );
+  // Simulation status
 
-    const speed = useSimulationStore(
-        (state) => state.speed
-    );
+  const status = useSimulationStore(
+    (state) => state.snapshot?.state.status ?? "idle",
+  );
 
-    const duration = useSimulationStore(
-        (state) => state.duration
-    );
+  const speed = useSimulationStore((state) => state.speed);
 
-    const start = useSimulationStore(
-        (state) => state.start
-    );
+  const duration = useSimulationStore((state) => state.duration);
 
-    const pause = useSimulationStore(
-        (state) => state.pause
-    );
+  // Simulation actions
 
-    const resume = useSimulationStore(
-        (state) => state.resume
-    );
+  const start = useSimulationStore((state) => state.start);
 
-    const stop = useSimulationStore(
-        (state) => state.stop
-    );
+  const pause = useSimulationStore((state) => state.pause);
 
-    const reset = useSimulationStore(
-        (state) => state.reset
-    );
+  const resume = useSimulationStore((state) => state.resume);
 
-    const setSpeed = useSimulationStore(
-        (state) => state.setSpeed
-    );
+  const stop = useSimulationStore((state) => state.stop);
 
-    const setDuration = useSimulationStore(
-        (state) => state.setDuration
-    );
+  const reset = useSimulationStore((state) => state.reset);
 
-    const status =
-        snapshot?.state.status ?? "idle";
+  const setSpeed = useSimulationStore((state) => state.setSpeed);
 
-    const running = status === "running";
+  const setDuration = useSimulationStore((state) => state.setDuration);
 
-    const paused = status === "paused";
+  const running = status === "running";
 
-    const active = running || paused;
+  const paused = status === "paused";
 
-    const elapsed =
-        snapshot?.state.currentTime ?? 0;
+  const starting = useSimulationStore((state) => state.starting);
+  const active = starting || running || paused;
 
-    return (
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+  // Determine primary button state
 
-            <button
-                type="button"
-                disabled={running}
-                onClick={paused ? resume : start}
-                className="flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-40"
-            >
-                <Play className="size-3.5" />
+  const primaryLabel = running ? "Pause" : paused ? "Resume" : "Start";
 
-                {paused ? "Resume" : "Start"}
-            </button>
+  const PrimaryIcon = running ? Pause : Play;
 
-            <button
-                type="button"
-                disabled={!running}
-                onClick={pause}
-                className={buttonClass}
-            >
-                <Pause className="size-3.5" />
+  const handlePrimaryAction = () => {
+    if (running) {
+      pause();
+      return;
+    }
 
-                Pause
-            </button>
+    if (paused) {
+      resume();
+      return;
+    }
 
-            <button
-                type="button"
-                disabled={!active}
-                onClick={stop}
-                className={buttonClass}
-            >
-                <Square className="size-3.5" />
+    start();
+  };
 
-                Stop
-            </button>
+  return (
+    <div
+      role="group"
+      aria-label="Simulation controls"
+      className="flex min-w-0 flex-wrap items-center gap-2"
+    >
+      {/* Simulation playback controls */}
 
-            <button
-                type="button"
-                onClick={reset}
-                title="Reset simulation"
-                aria-label="Reset simulation"
-                className={buttonClass}
-            >
-                <RotateCcw className="size-3.5" />
-            </button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {/* Start / Pause / Resume */}
 
-            <div className="mx-1 h-6 w-px bg-border" />
+        <button
+          type="button"
+          title={`${primaryLabel} simulation`}
+          aria-label={`${primaryLabel} simulation`}
+          onClick={handlePrimaryAction}
+          disabled={starting}
+          className={`inline-flex h-8 min-w-20 items-center justify-center gap-1.5 rounded-md px-3 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-primary ${
+            running
+              ? "border border-yellow-500/30 bg-yellow-500/10 text-yellow-600 hover:bg-yellow-500/20 dark:text-yellow-400"
+              : "bg-primary text-primary-foreground hover:opacity-90"
+          }`}
+        >
+          <PrimaryIcon className="size-3.5 shrink-0" />
 
-            <div className="flex items-center gap-2">
-                <Gauge className="size-4 text-muted-foreground" />
+          <span>{primaryLabel}</span>
+        </button>
 
-                <select
-                    aria-label="Simulation speed"
-                    value={speed}
-                    onChange={(event) =>
-                        setSpeed(
-                            Number(event.target.value)
-                        )
-                    }
-                    className="rounded-md border border-border bg-background px-2 py-2 text-xs"
-                >
-                    <option value={1}>1x</option>
+        {/* Stop */}
 
-                    <option value={2}>2x</option>
+        <button
+          type="button"
+          disabled={!active}
+          onClick={stop}
+          title="Stop simulation"
+          aria-label="Stop simulation"
+          className={buttonClass}
+        >
+          <Square className="size-3.5 shrink-0" />
 
-                    <option value={5}>5x</option>
+          <span className="hidden lg:inline">Stop</span>
+        </button>
 
-                    <option value={10}>10x</option>
-                </select>
-            </div>
+        {/* Reset */}
 
-            <div className="flex items-center gap-2">
-                <Timer className="size-4 text-muted-foreground" />
+        <button
+          type="button"
+          onClick={reset}
+          title="Reset simulation"
+          aria-label="Reset simulation"
+          className={buttonClass}
+        >
+          <RotateCcw className="size-3.5 shrink-0" />
 
-                <select
-                    aria-label="Simulation duration"
-                    value={duration}
-                    disabled={active}
-                    onChange={(event) =>
-                        setDuration(
-                            Number(event.target.value)
-                        )
-                    }
-                    className="rounded-md border border-border bg-background px-2 py-2 text-xs disabled:opacity-40"
-                >
-                    <option value={10_000}>
-                        10s
-                    </option>
+          <span className="hidden xl:inline">Reset</span>
+        </button>
+      </div>
 
-                    <option value={30_000}>
-                        30s
-                    </option>
+      {/* Separator */}
 
-                    <option value={60_000}>
-                        60s
-                    </option>
-                </select>
-            </div>
+      <div aria-hidden="true" className="h-6 w-px shrink-0 bg-border" />
 
-            <div className="mx-1 h-6 w-px bg-border" />
+      {/* Simulation settings */}
 
-            <span className="font-mono text-xs text-muted-foreground">
-                {(elapsed / 1000).toFixed(1)}s
-            </span>
+      <div className="flex shrink-0 items-center gap-2">
+        {/* Simulation Duration */}
 
-            <div className="flex items-center gap-1.5 text-xs capitalize">
+        <label className="flex items-center gap-1.5">
+          <Timer
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
 
-                <span
-                    className={`size-2 rounded-full ${running
-                            ? "animate-pulse bg-green-500"
-                            : paused
-                                ? "bg-yellow-500"
-                                : status === "error"
-                                    ? "bg-red-500"
-                                    : status === "completed"
-                                        ? "bg-green-500"
-                                        : "bg-muted-foreground"
-                        }`}
-                />
+          <span className="hidden text-xs text-muted-foreground xl:inline">
+            Duration
+          </span>
 
-                {status}
-            </div>
-        </div>
-    );
+          <select
+            aria-label="Simulation duration"
+            title="Simulation duration"
+            value={duration}
+            disabled={active}
+            onChange={(event) => setDuration(Number(event.target.value))}
+            className={selectClass}
+          >
+            <option value={10_000}>10s</option>
+
+            <option value={30_000}>30s</option>
+
+            <option value={60_000}>60s</option>
+          </select>
+        </label>
+
+        {/* Simulation Speed */}
+
+        <label className="flex items-center gap-1.5">
+          <Gauge
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+
+          <span className="hidden text-xs text-muted-foreground xl:inline">
+            Speed
+          </span>
+
+          <select
+            aria-label="Simulation speed"
+            title="Simulation speed"
+            value={speed}
+            onChange={(event) => setSpeed(Number(event.target.value))}
+            className={selectClass}
+          >
+            <option value={1}>1x</option>
+            <option value={2}>2x</option>
+            <option value={5}>5x</option>
+            <option value={10}>10x</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  );
 }

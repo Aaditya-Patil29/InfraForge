@@ -1,349 +1,324 @@
+import { loadDraft } from "../../../storage/project.repository";
 
 import { create } from "zustand";
 
 import { addEdge } from "@xyflow/react";
 
 import type {
-    Edge,
-    Connection,
-    OnNodesChange,
-    OnEdgesChange,
-    XYPosition,
+  Edge,
+  Connection,
+  OnNodesChange,
+  OnEdgesChange,
+  XYPosition,
 } from "@xyflow/react";
 
 import type {
-    InfrastructureNode,
-    InfrastructureType,
-    InfrastructureConfig,
-    InfrastructureNodeData,
+  InfrastructureNode,
+  InfrastructureType,
+  InfrastructureConfig,
+  InfrastructureNodeData,
 } from "../types/infrastructure.types";
 
 import { componentRegistry } from "../constants/componentRegistry";
 
 // Default infrastructure configurations
 
-export const defaultConfigs: Record<
-    InfrastructureType,
-    InfrastructureConfig
-> = {
+export const defaultConfigs: Record<InfrastructureType, InfrastructureConfig> =
+  {
     client: {
-        requestsPerSecond: 100,
-        concurrentUsers: 50,
+      requestsPerSecond: 100,
+      concurrentUsers: 50,
     },
 
     server: {
-        cpuCores: 4,
-        memory: 8,
-        capacity: 1000,
-        latency: 50,
+      cpuCores: 4,
+      memory: 8,
+      capacity: 1000,
+      latency: 50,
     },
 
     database: {
-        maxConnections: 100,
-        storage: 100,
-        latency: 20,
+      maxConnections: 100,
+      storage: 100,
+      latency: 20,
     },
 
     loadBalancer: {
-        algorithm: "roundRobin",
-        capacity: 10000,
-        latency: 5,
+      algorithm: "roundRobin",
+      capacity: 10000,
+      latency: 5,
     },
 
     cache: {
-        memory: 2,
-        ttl: 300,
-        evictionPolicy: "LRU",
-        latency: 2,
+      memory: 2,
+      ttl: 300,
+      evictionPolicy: "LRU",
+      latency: 2,
     },
 
     apiGateway: {
-        rateLimit: 1000,
-        timeout: 5000,
-        latency: 10,
+      algorithm: "tokenBucket",
+      rateLimit: 1000,
+      timeout: 5000,
+      latency: 10,
     },
 
     messageQueue: {
-        queueSize: 10000,
-        processingRate: 500,
+      queueSize: 10000,
+      processingRate: 500,
     },
 
     cdn: {
-        cacheHitRate: 90,
-        latency: 10,
+      cacheHitRate: 90,
+      latency: 10,
     },
 
     dns: {
-        ttl: 300,
-        latency: 5,
+      ttl: 300,
+      latency: 5,
     },
 
     autoScaler: {
-        minInstances: 1,
-        maxInstances: 10,
-        targetCPU: 70,
+      minInstances: 1,
+      maxInstances: 10,
+      targetCPU: 70,
     },
-};
+  };
 
 // Default edge styling
 
 const edgeStyle = {
-    stroke: "var(--primary)",
-    strokeWidth: 2,
+  stroke: "var(--primary)",
+  strokeWidth: 2,
 };
 
 // Initial infrastructure nodes
 
 const initialNodes: InfrastructureNode[] = [
-    {
-        id: "client-1",
-        type: "infrastructure",
-        position: { x: 100, y: 100 },
+  {
+    id: "client-1",
+    type: "infrastructure",
+    position: { x: 100, y: 100 },
 
-        data: {
-            label: "Client",
-            componentType: "client",
-            status: "idle",
-            config: { ...defaultConfigs.client },
-        },
+    data: {
+      label: "Client",
+      componentType: "client",
+      status: "idle",
+      config: { ...defaultConfigs.client },
     },
+  },
 
-    {
-        id: "server-1",
-        type: "infrastructure",
-        position: { x: 400, y: 100 },
+  {
+    id: "server-1",
+    type: "infrastructure",
+    position: { x: 400, y: 100 },
 
-        data: {
-            label: "Server",
-            componentType: "server",
-            status: "idle",
-            config: { ...defaultConfigs.server },
-        },
+    data: {
+      label: "Server",
+      componentType: "server",
+      status: "idle",
+      config: { ...defaultConfigs.server },
     },
+  },
 ];
 
 // Initial connections
 
 const initialEdges: Edge[] = [
-    {
-        id: "client-server",
-        source: "client-1",
-        target: "server-1",
-        type: "smoothstep",
-        style: edgeStyle,
-    },
+  {
+    id: "client-server",
+    source: "client-1",
+    target: "server-1",
+    type: "smoothstep",
+    style: edgeStyle,
+  },
 ];
 
 // SystemLab state interface
 
 interface SystemLabState {
-    nodes: InfrastructureNode[];
+  nodes: InfrastructureNode[];
 
-    edges: Edge[];
+  edges: Edge[];
 
-    selectedNodeId: string | null;
+  selectedNodeId: string | null;
 
-    onNodesChange: OnNodesChange<InfrastructureNode>;
+  onNodesChange: OnNodesChange<InfrastructureNode>;
 
-    onEdgesChange: OnEdgesChange<Edge>;
+  onEdgesChange: OnEdgesChange<Edge>;
 
-    onConnect: (connection: Connection) => void;
+  onConnect: (connection: Connection) => void;
 
-    addNode: (
-        type: InfrastructureType,
-        position: XYPosition
-    ) => void;
+  addNode: (type: InfrastructureType, position: XYPosition) => void;
 
-    selectNode: (id: string | null) => void;
+  selectNode: (id: string | null) => void;
 
-    updateNodeData: (
-        id: string,
-        data: Partial<InfrastructureNodeData>
-    ) => void;
+  updateNodeData: (id: string, data: Partial<InfrastructureNodeData>) => void;
 
-    updateNodeConfig: (
-        id: string,
-        config: Partial<InfrastructureConfig>
-    ) => void;
+  updateNodeConfig: (id: string, config: Partial<InfrastructureConfig>) => void;
 
-    deleteNode: (id: string) => void;
+  deleteNode: (id: string) => void;
 }
 
 // Zustand store
 
-export const useSystemLabStore = create<SystemLabState>(
-    (set) => ({
-        nodes: initialNodes,
+const draft = loadDraft("system");
+export const useSystemLabStore = create<SystemLabState>((set) => ({
+  nodes: draft?.kind === "system" ? draft.data.nodes : initialNodes,
 
-        edges: initialEdges,
+  edges: draft?.kind === "system" ? draft.data.edges : initialEdges,
 
-        selectedNodeId: null,
+  selectedNodeId: null,
 
-        // Handle React Flow v13 node changes
+  // Handle React Flow v13 node changes
 
-        onNodesChange: (changes) =>
-            set((state) => {
-                const nodes: InfrastructureNode[] =
-                    changes.applyTo(state.nodes);
+  onNodesChange: (changes) =>
+    set((state) => {
+      const nodes: InfrastructureNode[] = changes.applyTo(state.nodes);
 
-                const nodeIds = new Set(
-                    nodes.map((node) => node.id)
-                );
+      const nodeIds = new Set(nodes.map((node) => node.id));
 
-                const selectedNodeId = nodes.some(
-                    (node) =>
-                        node.id === state.selectedNodeId &&
-                        node.selected
-                )
-                    ? state.selectedNodeId
-                    : nodes.find((node) => node.selected)?.id ??
-                    null;
+      const selectedNodeId = nodes.some(
+        (node) => node.id === state.selectedNodeId && node.selected,
+      )
+        ? state.selectedNodeId
+        : (nodes.find((node) => node.selected)?.id ?? null);
 
-                return {
-                    nodes,
+      return {
+        nodes,
 
-                    selectedNodeId,
+        selectedNodeId,
 
-                    edges: state.edges.filter(
-                        (edge) =>
-                            nodeIds.has(edge.source) &&
-                            nodeIds.has(edge.target)
-                    ),
-                };
-            }),
+        edges: state.edges.filter(
+          (edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target),
+        ),
+      };
+    }),
 
-        // Handle React Flow v13 edge changes
+  // Handle React Flow v13 edge changes
 
-        onEdgesChange: (changes) =>
-            set((state) => ({
-                edges: changes.applyTo(state.edges),
-            })),
+  onEdgesChange: (changes) =>
+    set((state) => ({
+      edges: changes.applyTo(state.edges),
+    })),
 
-        // Create a connection
+  // Create a connection
 
-        onConnect: (connection) =>
-            set((state) => ({
-                edges: addEdge(
-                    {
-                        ...connection,
-                        type: "smoothstep",
-                        style: edgeStyle,
-                    },
-                    state.edges
-                ),
-            })),
+  onConnect: (connection) =>
+    set((state) => ({
+      edges: addEdge(
+        {
+          ...connection,
+          type: "smoothstep",
+          style: edgeStyle,
+        },
+        state.edges,
+      ),
+    })),
 
-        // Add infrastructure component
+  // Add infrastructure component
 
-        addNode: (type, position) =>
-            set((state) => {
-                const newNode: InfrastructureNode = {
-                    id: crypto.randomUUID(),
+  addNode: (type, position) =>
+    set((state) => {
+      const newNode: InfrastructureNode = {
+        id: crypto.randomUUID(),
 
-                    type: "infrastructure",
+        type: "infrastructure",
 
-                    position,
+        position,
 
-                    selected: true,
+        selected: true,
 
-                    data: {
-                        label: componentRegistry[type].label,
+        data: {
+          label: componentRegistry[type].label,
 
-                        componentType: type,
+          componentType: type,
 
-                        status: "idle",
+          status: "idle",
 
-                        config: {
-                            ...defaultConfigs[type],
-                        },
-                    },
-                };
+          config: {
+            ...defaultConfigs[type],
+          },
+        },
+      };
 
-                return {
-                    nodes: [
-                        ...state.nodes.map((node) => ({
-                            ...node,
-                            selected: false,
-                        })),
+      return {
+        nodes: [
+          ...state.nodes.map((node) => ({
+            ...node,
+            selected: false,
+          })),
 
-                        newNode,
-                    ],
+          newNode,
+        ],
 
-                    selectedNodeId: newNode.id,
-                };
-            }),
+        selectedNodeId: newNode.id,
+      };
+    }),
 
-        // Select or deselect a node
+  // Select or deselect a node
 
-        selectNode: (id) =>
-            set((state) => ({
-                selectedNodeId: id,
+  selectNode: (id) =>
+    set((state) => ({
+      selectedNodeId: id,
 
-                nodes: state.nodes.map((node) => ({
-                    ...node,
+      nodes: state.nodes.map((node) => ({
+        ...node,
 
-                    selected: node.id === id,
-                })),
-            })),
+        selected: node.id === id,
+      })),
+    })),
 
-        // Update node information
+  // Update node information
 
-        updateNodeData: (id, data) =>
-            set((state) => ({
-                nodes: state.nodes.map((node) =>
-                    node.id === id
-                        ? {
-                            ...node,
+  updateNodeData: (id, data) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.id === id
+          ? {
+              ...node,
 
-                            data: {
-                                ...node.data,
-                                ...data,
-                            },
-                        }
-                        : node
-                ),
-            })),
+              data: {
+                ...node.data,
+                ...data,
+              },
+            }
+          : node,
+      ),
+    })),
 
-        // Update infrastructure configuration
+  // Update infrastructure configuration
 
-        updateNodeConfig: (id, config) =>
-            set((state) => ({
-                nodes: state.nodes.map((node) =>
-                    node.id === id
-                        ? {
-                            ...node,
+  updateNodeConfig: (id, config) =>
+    set((state) => ({
+      nodes: state.nodes.map((node) =>
+        node.id === id
+          ? {
+              ...node,
 
-                            data: {
-                                ...node.data,
+              data: {
+                ...node.data,
 
-                                config: {
-                                    ...node.data.config,
-                                    ...config,
-                                },
-                            },
-                        }
-                        : node
-                ),
-            })),
+                config: {
+                  ...node.data.config,
+                  ...config,
+                },
+              },
+            }
+          : node,
+      ),
+    })),
 
-        // Delete node and connected edges
+  // Delete node and connected edges
 
-        deleteNode: (id) =>
-            set((state) => ({
-                nodes: state.nodes.filter(
-                    (node) => node.id !== id
-                ),
+  deleteNode: (id) =>
+    set((state) => ({
+      nodes: state.nodes.filter((node) => node.id !== id),
 
-                edges: state.edges.filter(
-                    (edge) =>
-                        edge.source !== id &&
-                        edge.target !== id
-                ),
+      edges: state.edges.filter(
+        (edge) => edge.source !== id && edge.target !== id,
+      ),
 
-                selectedNodeId:
-                    state.selectedNodeId === id
-                        ? null
-                        : state.selectedNodeId,
-            })),
-    })
-);
+      selectedNodeId: state.selectedNodeId === id ? null : state.selectedNodeId,
+    })),
+}));

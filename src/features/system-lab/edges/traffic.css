@@ -1,0 +1,25 @@
+@keyframes infraforge-traffic-forward {
+    from {
+        offset-distance: 0%;
+    }
+
+    to {
+        offset-distance: 100%;
+    }
+}
+
+@keyframes infraforge-traffic-reverse {
+    from {
+        offset-distance: 100%;
+    }
+
+    to {
+        offset-distance: 0%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .react-flow__edge circle {
+        animation: none !important;
+    }
+}

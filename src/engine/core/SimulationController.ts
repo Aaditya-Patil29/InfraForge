@@ -1,618 +1,626 @@
 import { SimulationEngine } from "./SimulationEngine";
+import { RandomGenerator } from "./RandomGenerator";
 import { NetworkTopology } from "../networking/NetworkTopology";
-import { TrafficGenerator } from "../networking/TrafficGenerator";
-import { Request } from "../networking/Request";
-import { Response } from "../networking/Response";
+import { NetworkLink } from "../networking/NetworkLink";
+import { BaseComponent } from "../infrastructure/BaseComponent";
+import { Service } from "../infrastructure/Service";
 import { Client } from "../infrastructure/Client";
 import { Server } from "../infrastructure/Server";
 import { MetricsCollector } from "../metrics/MetricsCollector";
-
+import { CacheStore } from "../algorithms/caching/CacheStore";
+import { TokenBucket } from "../algorithms/rate-limiting/tokenBucket";
+import { SlidingWindow } from "../algorithms/rate-limiting/slidingWindow";
+import { roundRobin } from "../algorithms/load-balancing/roundRobin";
+import { leastConnections } from "../algorithms/load-balancing/leastConnections";
+import { weightedRoundRobin } from "../algorithms/load-balancing/weightedRoundRobin";
+import { random } from "../algorithms/load-balancing/random";
+import { defaults } from "../types/topology.types";
+import { validateTopology } from "../utils/validateTopology";
+import type { TopologyNode, TopologyModel } from "../types/topology.types";
+import type { SimulationConfig } from "../types/simulation.types";
 import type {
-    SimulationConfig,
-} from "../types/simulation.types";
-
-import type {
-    ControllerListener,
-    ControllerSnapshot,
-    SimulationLog,
-    SimulationLogLevel,
+  ControllerListener,
+  ControllerSnapshot,
+  SimulationLog,
+  SimulationLogLevel,
 } from "../types/controller.types";
 
-import type {
-    SimulationResponse,
-} from "../types/network.types";
+class Runtime extends BaseComponent {
+  readonly definition: TopologyNode;
+  readonly cache: CacheStore;
+  readonly limiter: TokenBucket | SlidingWindow;
+  instances = 1;
+  cursor = 0;
+  scores = new Map<string, number>();
+  reserved = 0;
+  nextAvailable = 0;
+  dnsExpiry = 0;
+  accepted: number[] = [];
+  first = 0;
+  demand = 0;
+  counts: Record<string, number> = Object.create(null) as Record<
+    string,
+    number
+  >;
+  stats = this.metrics;
+  constructor(node: TopologyNode) {
+    super(node);
+    this.definition = {
+      ...node,
+      config: { ...defaults[node.type], ...node.config },
+    };
+    this.cache = new CacheStore(
+      Math.min(100000, Math.round(this.number("memory") * 100)),
+      this.number("ttl") * 1000,
+      String(this.definition.config.evictionPolicy),
+    );
+    this.limiter =
+      this.definition.config.algorithm === "slidingWindow"
+        ? new SlidingWindow(this.number("rateLimit"))
+        : new TokenBucket(this.number("rateLimit"));
+  }
+  number(key: string): number {
+    return Number(this.definition.config[key] ?? 0);
+  }
+  admit(now: number): boolean {
+    this.demand++;
+    while (
+      this.first < this.accepted.length &&
+      this.accepted[this.first] <= now - 1000
+    )
+      this.first++;
+    if (this.first > 2048) {
+      this.accepted = this.accepted.slice(this.first);
+      this.first = 0;
+    }
+    const limit = this.number("capacity") * this.instances;
+    const count = this.accepted.length - this.first;
+    this.stats.utilization = Math.min(100, (count / limit) * 100);
+    if (count >= limit) {
+      this.status = "warning";
+      return false;
+    }
+    this.status = "running";
+    this.accepted.push(now);
+    this.stats.utilization = Math.min(100, ((count + 1) / limit) * 100);
+    return true;
+  }
+  refresh(now: number) {
+    const type = this.type;
+    if (type === "server" || type === "loadBalancer") {
+      while (
+        this.first < this.accepted.length &&
+        this.accepted[this.first] <= now - 1000
+      )
+        this.first++;
+      this.stats.utilization = Math.min(
+        100,
+        ((this.accepted.length - this.first) /
+          (this.number("capacity") * this.instances)) *
+          100,
+      );
+      if (this.status === "warning" && this.stats.utilization < 100)
+        this.status = "running";
+    } else if (
+      type === "database" ||
+      type === "messageQueue" ||
+      type === "client"
+    ) {
+      const limit = this.number(
+        type === "database"
+          ? "maxConnections"
+          : type === "messageQueue"
+            ? "queueSize"
+            : "concurrentUsers",
+      );
+      this.stats.utilization = Math.min(
+        100,
+        (this.stats.activeRequests / limit) * 100,
+      );
+    }
+  }
+  override getMetrics() {
+    return {
+      ...this.stats,
+      instances: this.instances,
+      distribution: { ...this.counts },
+    };
+  }
+}
+interface Job {
+  id: string;
+  key: string;
+  start: number;
+  done: boolean;
+  visits: Runtime[];
+  active: Set<Runtime>;
+  reservations: Set<Runtime>;
+  client: Runtime;
+}
+type Reply = (code: number) => void;
 
 export class SimulationController {
-    private readonly engine: SimulationEngine;
-
-    private readonly topology: NetworkTopology;
-
-    private readonly metrics = new MetricsCollector();
-
-    private readonly traffic: TrafficGenerator;
-
-    private readonly duration: number;
-
-    private readonly listeners =
-        new Set<ControllerListener>();
-
-    private readonly logs: SimulationLog[] = [];
-
-    private readonly activeRequests =
-        new Map<string, Request>();
-
-    private logCounter = 0;
-
-    private disposed = false;
-
-    private readonly maxLogs = 200;
-
-    constructor(
-        topology: NetworkTopology,
-        config: Partial<SimulationConfig> = {}
+  private readonly engine: SimulationEngine;
+  private readonly metrics = new MetricsCollector();
+  private readonly nodes = new Map<string, Runtime>();
+  private readonly links: NetworkLink[];
+  private readonly outgoing = new Map<string, NetworkLink[]>();
+  private readonly duration: number;
+  private rng: RandomGenerator;
+  private readonly seed: number;
+  private readonly initialLinkStates: boolean[];
+  private readonly listeners = new Set<ControllerListener>();
+  private readonly jobs = new Set<Job>();
+  private readonly budgets = new Map<string, number>();
+  private logs: SimulationLog[] = [];
+  private counter = 0;
+  private logCounter = 0;
+  private disposed = false;
+  private terminal = false;
+  constructor(
+    topology: NetworkTopology,
+    config: Partial<SimulationConfig> & { seed?: number } = {},
+  ) {
+    this.duration = config.duration ?? 30000;
+    this.engine = new SimulationEngine({ ...config, maxEventsPerTick: 5000 });
+    this.seed = config.seed ?? 42;
+    this.rng = new RandomGenerator(this.seed);
+    this.links = topology.getLinks();
+    this.initialLinkStates = this.links.map((link) => link.enabled);
+    for (const component of topology.getComponents()) {
+      let definition: TopologyNode;
+      if (component instanceof Service) definition = component.definition;
+      else if (component instanceof Client)
+        definition = {
+          id: component.id,
+          name: component.name,
+          type: "client",
+          config: {
+            requestsPerSecond: component.getRequestsPerSecond(),
+            concurrentUsers: component.getConcurrentUsers(),
+          },
+        };
+      else if (component instanceof Server)
+        definition = {
+          id: component.id,
+          name: component.name,
+          type: "server",
+          config: {
+            capacity: component.getCapacity(),
+            latency: component.getLatency(),
+          },
+        };
+      else throw new Error("Unsupported engine component.");
+      const runtime = new Runtime(definition);
+      this.nodes.set(runtime.id, runtime);
+      this.metrics.registerComponent(runtime);
+    }
+    const model: TopologyModel = {
+      nodes: [...this.nodes.values()].map((node) => node.definition),
+      links: this.links.map((link) => link.getConfig()),
+    };
+    const error = validateTopology(model);
+    if (error) throw new Error(error.message);
+    for (const link of this.links)
+      this.outgoing.set(link.sourceId, [
+        ...(this.outgoing.get(link.sourceId) ?? []),
+        link,
+      ]);
+    this.engine.on("CUSTOM", (event) => {
+      if (typeof event.payload === "function") event.payload();
+    });
+    this.engine.subscribe((state) => {
+      if (
+        ["completed", "stopped", "error"].includes(state.status) &&
+        !this.terminal
+      ) {
+        this.terminal = true;
+        for (const job of [...this.jobs])
+          this.finish(job, state.status === "completed" ? 504 : 499);
+        this.engine.scheduler.reset();
+        this.log("info", `Simulation ${state.status}`);
+        for (const node of this.nodes.values())
+          if (node.getStatus() !== "failed") node.stop();
+      }
+      this.notify();
+    });
+  }
+  private log(level: SimulationLogLevel, message: string) {
+    this.logs.push({
+      id: ++this.logCounter,
+      timestamp: this.engine.clock.now(),
+      level,
+      message,
+    });
+    if (this.logs.length > 300) this.logs.shift();
+  }
+  private later(delay: number, action: () => void) {
+    this.engine.scheduler.scheduleAfter(Math.max(0, delay), {
+      type: "CUSTOM",
+      payload: action,
+    });
+  }
+  private neighbors(node: Runtime) {
+    return (this.outgoing.get(node.id) ?? []).filter((link) => link.enabled);
+  }
+  private finish(job: Job, code: number) {
+    if (job.done) return;
+    job.done = true;
+    this.jobs.delete(job);
+    for (const node of job.active) {
+      node.stats.activeRequests = Math.max(0, node.stats.activeRequests - 1);
+      node.stats.failedRequests++;
+    }
+    job.active.clear();
+    for (const node of job.reservations)
+      node.reserved = Math.max(0, node.reserved - 1);
+    job.reservations.clear();
+    this.metrics.recordResponse({
+      requestId: job.id,
+      success: code === 200,
+      statusCode: code,
+      completedAt: this.engine.clock.now(),
+      latency: this.engine.clock.now() - job.start,
+    });
+    this.log(
+      code === 200 ? "success" : "error",
+      `[${code}] ${job.id} · ${job.visits.map((node) => node.name).join(" → ")} · ${(this.engine.clock.now() - job.start).toFixed(1)} ms`,
+    );
+  }
+  private travel(job: Job, link: NetworkLink | undefined, reply: Reply) {
+    if (!link) {
+      reply(503);
+      return;
+    }
+    this.later(link.latency, () => {
+      if (job.done) return;
+      if (!link.enabled) {
+        reply(503);
+        return;
+      }
+      this.visit(job, this.nodes.get(link.targetId)!, (code) => {
+        this.later(link.latency, () => {
+          if (!job.done) reply(link.enabled ? code : 503);
+        });
+      });
+    });
+  }
+  private visit(job: Job, node: Runtime, reply: Reply) {
+    if (job.done) return;
+    job.visits.push(node);
+    node.stats.receivedRequests++;
+    node.stats.activeRequests++;
+    job.active.add(node);
+    let finished = false;
+    const done: Reply = (code) => {
+      if (finished || job.done) return;
+      finished = true;
+      job.active.delete(node);
+      node.stats.activeRequests--;
+      if (!node.isAvailable()) code = 503;
+      if (code === 200) node.stats.successfulRequests++;
+      else node.stats.failedRequests++;
+      reply(code);
+    };
+    if (!node.isAvailable()) {
+      done(503);
+      return;
+    }
+    const now = this.engine.clock.now();
+    const type = node.type;
+    if ((type === "server" || type === "loadBalancer") && !node.admit(now)) {
+      done(503);
+      return;
+    }
+    if (
+      type === "database" &&
+      node.stats.activeRequests > node.number("maxConnections")
     ) {
-        this.topology = topology;
-
-        this.duration = config.duration ?? 60_000;
-
-        this.engine = new SimulationEngine({
-            ...config,
-            duration: this.duration,
-        });
-
-        this.traffic = new TrafficGenerator(
-            this.engine
-        );
-
-        for (
-            const component of
-            this.topology.getComponents()
-        ) {
-            this.metrics.registerComponent(component);
-        }
-
-        this.registerEventHandlers();
-
-        this.engine.subscribe((state) => {
-            if (state.status === "completed") {
-                this.writeLog(
-                    "info",
-                    "Simulation completed"
-                );
-
-                this.stopComponents();
-            }
-
-            if (state.status === "error") {
-                this.writeLog(
-                    "error",
-                    state.error ?? "Simulation failed"
-                );
-
-                this.stopComponents();
-            }
-
-            this.notify();
-        });
+      done(503);
+      return;
     }
-
-    private writeLog(
-        level: SimulationLogLevel,
-        message: string
-    ): void {
-        this.logs.push({
-            id: ++this.logCounter,
-            timestamp: this.engine.clock.now(),
-            level,
-            message,
-        });
-
-        if (this.logs.length > this.maxLogs) {
-            this.logs.shift();
-        }
+    if (type === "apiGateway") {
+      if (!node.limiter.take(now)) {
+        done(429);
+        return;
+      }
+      this.later(node.number("timeout"), () => {
+        if (!finished && !job.done) this.finish(job, 504);
+      });
     }
-
-    private finishRequest(
-        request: Request,
-        response: SimulationResponse
-    ): void {
-        if (!this.activeRequests.delete(request.id)) {
-            return;
-        }
-
-        this.metrics.recordResponse(response);
-
-        if (response.success) {
-            this.writeLog(
-                "success",
-                `[200 OK] ${request.id} completed in ` +
-                `${response.latency.toFixed(2)} ms`
-            );
-        } else {
-            this.writeLog(
-                "error",
-                `[${response.statusCode}] ${request.id}: ` +
-                `${response.error ?? "Request failed"}`
-            );
-        }
+    let latency = node.number("latency");
+    if (type === "dns") {
+      if (now < node.dnsExpiry) latency = 0;
+      else node.dnsExpiry = now + node.number("ttl") * 1000;
     }
-
-    private failRequest(
-        request: Request,
-        statusCode: number,
-        message: string
-    ): void {
-        request.fail();
-
-        this.finishRequest(
-            request,
-            Response.failure(
-                request,
-                this.engine.clock.now(),
-                statusCode,
-                message
-            )
-        );
+    if (type === "messageQueue") {
+      if (node.stats.activeRequests > node.number("queueSize")) {
+        done(503);
+        return;
+      }
+      latency =
+        Math.max(now, node.nextAvailable) +
+        1000 / node.number("processingRate") -
+        now;
+      node.nextAvailable = now + latency;
+      node.stats.utilization =
+        (node.stats.activeRequests / node.number("queueSize")) * 100;
     }
-
-    private registerEventHandlers(): void {
-        this.engine.on(
-            "REQUEST_CREATED",
-            (event) => {
-                const client =
-                    this.topology.getComponent(
-                        event.sourceId ?? ""
-                    );
-
-                if (!(client instanceof Client)) {
-                    return;
-                }
-
-                const request = client.generateRequest(
-                    event.targetId ?? "",
-                    event.timestamp
-                );
-
-                this.activeRequests.set(
-                    request.id,
-                    request
-                );
-
-                this.metrics.recordRequest();
-
-                const link = this.topology
-                    .getOutgoingLinks(client.id)
-                    .find(
-                        (item) =>
-                            item.targetId ===
-                            request.targetId
-                    );
-
-                if (!link) {
-                    this.failRequest(
-                        request,
-                        503,
-                        "No available network connection"
-                    );
-
-                    return;
-                }
-
-                this.engine.scheduler.scheduleAfter(
-                    link.latency,
-                    {
-                        type: "REQUEST_RECEIVED",
-                        sourceId: client.id,
-                        targetId: request.targetId,
-                        payload: request,
-                    }
-                );
-            }
-        );
-
-        this.engine.on(
-            "REQUEST_RECEIVED",
-            (event) => {
-                if (!(event.payload instanceof Request)) {
-                    return;
-                }
-
-                const request = event.payload;
-
-                const server =
-                    this.topology.getComponent(
-                        request.targetId
-                    );
-
-                if (!(server instanceof Server)) {
-                    this.failRequest(
-                        request,
-                        503,
-                        "Target server unavailable"
-                    );
-
-                    return;
-                }
-
-                const accepted = server.acceptRequest(
-                    request,
-                    this.engine.clock.now()
-                );
-
-                if (!accepted) {
-                    this.failRequest(
-                        request,
-                        503,
-                        "Server unavailable or overloaded"
-                    );
-
-                    return;
-                }
-
-                this.engine.scheduler.scheduleAfter(
-                    server.getLatency(),
-                    {
-                        type: "REQUEST_PROCESSING",
-                        targetId: server.id,
-                        payload: request,
-                    }
-                );
-            }
-        );
-
-        this.engine.on(
-            "REQUEST_PROCESSING",
-            (event) => {
-                if (!(event.payload instanceof Request)) {
-                    return;
-                }
-
-                const request = event.payload;
-
-                const server =
-                    this.topology.getComponent(
-                        request.targetId
-                    );
-
-                if (!(server instanceof Server)) {
-                    this.failRequest(
-                        request,
-                        503,
-                        "Target server unavailable"
-                    );
-
-                    return;
-                }
-
-                server.completeRequest(
-                    request,
-                    this.engine.clock.now()
-                );
-
-                const link = this.topology
-                    .getOutgoingLinks(request.sourceId)
-                    .find(
-                        (item) =>
-                            item.targetId ===
-                            request.targetId
-                    );
-
-                if (!link) {
-                    this.failRequest(
-                        request,
-                        503,
-                        "Return connection unavailable"
-                    );
-
-                    return;
-                }
-
-                this.engine.scheduler.scheduleAfter(
-                    link.latency,
-                    {
-                        type: "REQUEST_COMPLETED",
-                        targetId: request.sourceId,
-                        payload: request,
-                    }
-                );
-            }
-        );
-
-        this.engine.on(
-            "REQUEST_COMPLETED",
-            (event) => {
-                if (!(event.payload instanceof Request)) {
-                    return;
-                }
-
-                const request = event.payload;
-
-                if (request.status !== "completed") {
-                    this.failRequest(
-                        request,
-                        503,
-                        "Server processing failed"
-                    );
-
-                    return;
-                }
-
-                this.finishRequest(
-                    request,
-                    Response.success(
-                        request,
-                        this.engine.clock.now()
-                    )
-                );
-            }
-        );
+    if (type === "database")
+      node.stats.utilization =
+        (node.stats.activeRequests / node.number("maxConnections")) * 100;
+    if (type === "cache" || type === "cdn") {
+      const hit =
+        type === "cache"
+          ? node.cache.get(job.key, now)
+          : this.rng.next() * 100 < node.number("cacheHitRate");
+      const key = hit ? "hits" : "misses";
+      node.counts[key] = (node.counts[key] ?? 0) + 1;
+      if (hit) {
+        this.later(latency, () => done(200));
+        return;
+      }
     }
-
-    public getSnapshot(): ControllerSnapshot {
-        const state = this.engine.getState();
-
-        const componentStatuses = Object.fromEntries(
-            this.topology.getComponents().map(
-                (component) => [
-                    component.id,
-                    component.getStatus(),
-                ]
-            )
-        );
-
-        return {
-            state,
-
-            metrics: this.metrics.getSnapshot(
-                state.currentTime
-            ),
-
-            logs: [...this.logs],
-
-            componentStatuses,
-        };
-    }
-
-    public subscribe(
-        listener: ControllerListener
-    ): () => void {
-        this.listeners.add(listener);
-
-        listener(this.getSnapshot());
-
-        return () => {
-            this.listeners.delete(listener);
-        };
-    }
-
-    private notify(): void {
-        if (this.disposed) {
-            return;
-        }
-
-        const snapshot = this.getSnapshot();
-
-        for (const listener of this.listeners) {
-            listener(snapshot);
-        }
-    }
-
-    private stopComponents(): void {
-        for (
-            const component of
-            this.topology.getComponents()
-        ) {
-            component.stop();
-        }
-    }
-
-    public start(): void {
-        if (
-            this.disposed ||
-            this.engine.getState().status !== "idle"
-        ) {
-            return;
-        }
-
-        const clients = this.topology
-            .getComponents()
-            .filter(
-                (component): component is Client =>
-                    component instanceof Client
-            );
-
-        if (clients.length === 0) {
-            throw new Error(
-                "Add at least one Client component"
-            );
-        }
-
-        const plans = clients.map((client) => {
-            const links =
-                this.topology.getOutgoingLinks(
-                    client.id
-                );
-
-            const link = links[0];
-
-            if (links.length !== 1 || !link) {
-                throw new Error(
-                    `${client.name} must connect to exactly one Server`
-                );
-            }
-
-            const server =
-                this.topology.getComponent(
-                    link.targetId
-                );
-
-            if (!(server instanceof Server)) {
-                throw new Error(
-                    `${client.name} must connect directly to a Server`
-                );
-            }
-
-            // Reserve time for in-flight requests.
-            const trafficDuration =
-                this.duration -
-                link.latency * 2 -
-                server.getLatency();
-
-            if (trafficDuration <= 0) {
-                throw new Error(
-                    "Simulation duration is too short"
-                );
-            }
-
-            const requestCount = Math.floor(
-                client.getRequestsPerSecond() *
-                trafficDuration / 1000
-            );
-
-            if (requestCount === 0) {
-                throw new Error(
-                    "Simulation duration is too short for the request rate"
-                );
-            }
-
+    this.later(latency, () => {
+      if (job.done || finished) return;
+      if (!node.isAvailable()) {
+        done(503);
+        return;
+      }
+      let links = this.neighbors(node);
+      if (type === "loadBalancer") {
+        const pool = links
+          .map((link) => {
+            const server = this.nodes.get(link.targetId)!;
             return {
-                client,
-                server,
-                trafficDuration,
-                requestCount,
+              id: server.id,
+              link,
+              server,
+              active: server.reserved,
+              weight: server.number("capacity") * server.instances,
             };
+          })
+          .filter((item) => item.server.isAvailable());
+        if (!pool.length) {
+          done(503);
+          return;
+        }
+        const algorithm = node.definition.config.algorithm;
+        const selected =
+          algorithm === "leastConnections"
+            ? leastConnections(pool, node.cursor)
+            : algorithm === "weightedRoundRobin"
+              ? weightedRoundRobin(pool, node.scores)
+              : algorithm === "random"
+                ? random(pool, this.rng.next())
+                : roundRobin(pool, node.cursor);
+        node.cursor++;
+        node.counts[selected.id] = (node.counts[selected.id] ?? 0) + 1;
+        selected.server.reserved++;
+        job.reservations.add(selected.server);
+        this.travel(job, selected.link, (code) => {
+          selected.server.reserved = Math.max(0, selected.server.reserved - 1);
+          job.reservations.delete(selected.server);
+          done(code);
         });
-
-        const totalRequests = plans.reduce(
-            (sum, plan) =>
-                sum + plan.requestCount,
-            0
-        );
-
-        if (totalRequests > 100_000) {
-            throw new Error(
-                "Simulation exceeds the 100,000 request limit"
-            );
+        return;
+      }
+      if (!links.length) {
+        done(type === "server" || type === "database" ? 200 : 503);
+        return;
+      }
+      // Server dependencies execute sequentially and all must succeed.
+      const next = (code: number) => {
+        if (code !== 200 || !links.length) {
+          if (code === 200 && type === "cache")
+            node.cache.put(job.key, this.engine.clock.now());
+          done(code);
+          return;
         }
-
-        for (
-            const component of
-            this.topology.getComponents()
-        ) {
-            component.start();
-        }
-
-        this.writeLog(
-            "info",
-            "Simulation initialized"
-        );
-
-        this.writeLog(
-            "info",
-            `Loaded ${this.topology.getComponents().length} components`
-        );
-
-        for (const plan of plans) {
-            const generated = this.traffic.generate(
-                plan.client,
-                plan.server.id,
-                plan.trafficDuration
-            );
-
-            this.writeLog(
-                "info",
-                `${plan.client.name} scheduled ${generated} requests`
-            );
-        }
-
-        this.engine.start();
-    }
-
-    public pause(): void {
-        if (
-            this.engine.getState().status !== "running"
-        ) {
-            return;
-        }
-
-        this.writeLog(
+        const link = links[0];
+        links = links.slice(1);
+        this.travel(job, link, next);
+      };
+      next(200);
+    });
+  }
+  private budget(id: string): number {
+    const cached = this.budgets.get(id);
+    if (cached !== undefined) return cached;
+    const node = this.nodes.get(id)!;
+    const routes = this.neighbors(node).map(
+      (link) => 2 * link.latency + this.budget(link.targetId),
+    );
+    const latency =
+      node.type === "messageQueue"
+        ? 1000 / node.number("processingRate")
+        : node.number("latency");
+    const result =
+      latency +
+      (node.type === "server"
+        ? routes.reduce((sum, value) => sum + value, 0)
+        : Math.max(0, ...routes));
+    this.budgets.set(id, result);
+    return result;
+  }
+  private scale() {
+    for (const scaler of this.nodes.values()) {
+      if (scaler.type !== "autoScaler" || !scaler.isAvailable()) continue;
+      for (const link of this.neighbors(scaler)) {
+        const server = this.nodes.get(link.targetId)!;
+        if (!server.isAvailable()) continue;
+        const demand =
+          (server.demand / (server.number("capacity") * server.instances)) *
+          100;
+        const previous = server.instances;
+        if (demand > scaler.number("targetCPU"))
+          server.instances = Math.min(
+            scaler.number("maxInstances"),
+            previous + 1,
+          );
+        else if (demand < scaler.number("targetCPU") * 0.4)
+          server.instances = Math.max(
+            scaler.number("minInstances"),
+            previous - 1,
+          );
+        if (server.instances !== previous)
+          this.log(
             "warning",
-            "Simulation paused"
+            `${scaler.name}: ${server.name} scaled to ${server.instances} instances`,
+          );
+      }
+    }
+    for (const node of this.nodes.values()) node.demand = 0;
+    if (this.engine.clock.now() + 1000 < this.duration)
+      this.later(1000, () => this.scale());
+  }
+  start(): void {
+    if (this.disposed || this.engine.getState().status !== "idle") return;
+    const plans = [...this.nodes.values()]
+      .filter((node) => node.type === "client")
+      .map((client) => {
+        const length = this.duration - this.budget(client.id);
+        const count = Math.floor(
+          (client.number("requestsPerSecond") * length) / 1000,
         );
-
-        this.engine.pause();
-    }
-
-    public resume(): void {
-        if (
-            this.engine.getState().status !== "paused"
-        ) {
+        if (count <= 0)
+          throw new Error(
+            "Increase duration or request rate to generate at least one request.",
+          );
+        return { client, count };
+      });
+    if (plans.reduce((sum, plan) => sum + plan.count, 0) > 100000)
+      throw new Error(
+        "Reduce duration or traffic to at most 100,000 requests per run.",
+      );
+    for (const node of this.nodes.values()) node.start();
+    for (const scaler of this.nodes.values())
+      if (scaler.type === "autoScaler")
+        for (const link of this.neighbors(scaler))
+          this.nodes.get(link.targetId)!.instances =
+            scaler.number("minInstances");
+    for (const { client, count } of plans)
+      for (let i = 0; i < count; i++)
+        this.later((i * 1000) / client.number("requestsPerSecond"), () => {
+          const job: Job = {
+            id: `${client.id}-${++this.counter}`,
+            key: String(Math.floor(this.rng.next() * 100)),
+            start: this.engine.clock.now(),
+            done: false,
+            visits: [client],
+            active: new Set(),
+            reservations: new Set(),
+            client,
+          };
+          this.jobs.add(job);
+          this.metrics.recordRequest();
+          client.stats.receivedRequests++;
+          if (
+            !client.isAvailable() ||
+            client.stats.activeRequests >= client.number("concurrentUsers")
+          ) {
+            client.stats.failedRequests++;
+            this.finish(job, client.isAvailable() ? 429 : 503);
             return;
-        }
-
-        this.writeLog(
-            "info",
-            "Simulation resumed"
-        );
-
-        this.engine.resume();
+          }
+          client.stats.activeRequests++;
+          job.active.add(client);
+          this.travel(job, this.neighbors(client)[0], (code) => {
+            if (job.done) return;
+            client.stats.activeRequests--;
+            job.active.delete(client);
+            if (code === 200) client.stats.successfulRequests++;
+            else client.stats.failedRequests++;
+            this.finish(job, code);
+          });
+        });
+    if ([...this.nodes.values()].some((node) => node.type === "autoScaler"))
+      this.later(1000, () => this.scale());
+    this.log("info", "Simulation started");
+    this.engine.start();
+  }
+  injectFailure(id: string, failed: boolean): void {
+    if (!["running", "paused"].includes(this.engine.getState().status)) return;
+    const node = this.nodes.get(id);
+    if (node) {
+      if (failed) {
+        node.fail();
+        for (const job of [...this.jobs])
+          if (job.active.has(node)) this.finish(job, 503);
+      } else node.recover();
+    } else {
+      const link = this.links.find((link) => link.id === id);
+      if (!link) return;
+      if (failed) link.disable();
+      else link.enable();
     }
-
-    public stop(): void {
-        const status = this.engine.getState().status;
-
-        if (
-            status !== "running" &&
-            status !== "paused"
-        ) {
-            return;
-        }
-
-        this.stopComponents();
-
-        this.writeLog(
-            "warning",
-            "Simulation stopped by user"
-        );
-
-        this.engine.stop();
+    this.log("warning", `${id} ${failed ? "failed" : "recovered"}`);
+    this.notify();
+  }
+  getSnapshot(): ControllerSnapshot {
+    for (const node of this.nodes.values())
+      node.refresh(this.engine.clock.now());
+    return {
+      state: this.engine.getState(),
+      metrics: this.metrics.getSnapshot(this.engine.clock.now()),
+      logs: [...this.logs],
+      linkStatuses: Object.fromEntries(
+        this.links.map((link) => [link.id, link.enabled]),
+      ),
+      componentStatuses: Object.fromEntries(
+        [...this.nodes.values()].map((node) => [node.id, node.getStatus()]),
+      ),
+    };
+  }
+  subscribe(listener: ControllerListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getSnapshot());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private notify() {
+    if (!this.disposed)
+      for (const listener of this.listeners) listener(this.getSnapshot());
+  }
+  pause() {
+    this.engine.pause();
+  }
+  resume() {
+    this.engine.resume();
+  }
+  stop() {
+    this.engine.stop();
+  }
+  setSpeed(speed: number) {
+    this.engine.setSpeed(speed);
+  }
+  reset() {
+    if (this.disposed) return;
+    this.jobs.clear();
+    this.budgets.clear();
+    this.logs = [];
+    this.counter = 0;
+    this.logCounter = 0;
+    this.terminal = false;
+    this.metrics.dispose();
+    for (const [id, old] of this.nodes) {
+      const node = new Runtime(old.definition);
+      this.nodes.set(id, node);
+      this.metrics.registerComponent(node);
     }
-
-    public reset(): void {
-        this.stopComponents();
-
-        this.metrics.reset();
-
-        this.activeRequests.clear();
-
-        this.logs.length = 0;
-
-        this.logCounter = 0;
-
-        this.engine.reset();
-    }
-
-    public setSpeed(speed: number): void {
-        this.engine.setSpeed(speed);
-    }
-
-    public dispose(): void {
-        if (this.disposed) {
-            return;
-        }
-
-        this.disposed = true;
-
-        this.stopComponents();
-
-        this.engine.dispose();
-
-        this.metrics.dispose();
-
-        this.activeRequests.clear();
-
-        this.listeners.clear();
-
-        this.logs.length = 0;
-    }
+    this.links.forEach((link, index) => {
+      if (this.initialLinkStates[index]) link.enable();
+      else link.disable();
+    });
+    this.rng = new RandomGenerator(this.seed);
+    this.engine.reset();
+  }
+  dispose() {
+    this.disposed = true;
+    this.engine.dispose();
+    this.listeners.clear();
+    this.jobs.clear();
+    this.metrics.dispose();
+  }
 }

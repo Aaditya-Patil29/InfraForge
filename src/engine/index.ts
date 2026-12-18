@@ -1,4 +1,4 @@
-﻿// Engine types
+// Engine types
 
 export * from "./types/event.types";
 export * from "./types/simulation.types";
@@ -37,3 +37,9 @@ export * from "./metrics/ErrorTracker";
 export * from "./metrics/AvailabilityTracker";
 export * from "./metrics/ResourceTracker";
 export * from "./metrics/MetricsCollector";
+export * from "./types/topology.types";
+export * from "./types/pipeline.types";
+export * from "./pipeline/PipelineEngine";
+export * from "./pipeline/DependencyResolver";
+export * from "./infrastructure/Service";
+export * from "./utils/validateTopology";
